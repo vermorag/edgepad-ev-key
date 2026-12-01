@@ -57,7 +57,11 @@ pub fn run_doctor(config: &DoctorConfig) -> DoctorReport {
         let available = !matches!(policy, Observation::Unavailable)
             && (!matches!(policy, Observation::Observed { .. }) || monitor_helpers_available());
         checks.push(DoctorCheck::new(
-            if available { CheckStatus::Ok } else { CheckStatus::Warn },
+            if available {
+                CheckStatus::Ok
+            } else {
+                CheckStatus::Warn
+            },
             DoctorSection::Session,
             "desktop policy",
             if available {

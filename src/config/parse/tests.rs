@@ -475,7 +475,9 @@ fn ambiguous_native_action_tables_are_rejected() {
 #[test]
 fn desktop_policy_defaults_on_and_can_be_disabled() {
     assert!(EdgepadConfig::parse("").unwrap().follow_desktop_policy);
-    assert!(!EdgepadConfig::parse("follow_desktop_policy = false")
-        .unwrap()
-        .follow_desktop_policy);
+    assert!(
+        !EdgepadConfig::parse("follow_desktop_policy = false")
+            .unwrap()
+            .follow_desktop_policy
+    );
 }

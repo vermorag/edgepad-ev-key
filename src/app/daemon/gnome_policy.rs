@@ -40,7 +40,11 @@ impl Monitor {
             .stderr(Stdio::null())
             .spawn()?;
         let stdout = child.stdout.take().expect("monitor stdout is piped");
-        Ok(Self { child, stdout, pending: Vec::new() })
+        Ok(Self {
+            child,
+            stdout,
+            pending: Vec::new(),
+        })
     }
 
     fn fd(&self) -> RawFd {
@@ -51,7 +55,10 @@ impl Monitor {
         let mut buffer = [0; 8192];
         let count = self.stdout.read(&mut buffer)?;
         if count == 0 {
-            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "monitor exited"));
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "monitor exited",
+            ));
         }
         self.pending.extend_from_slice(&buffer[..count]);
         let mut lines = Vec::new();
@@ -60,7 +67,10 @@ impl Monitor {
             lines.push(String::from_utf8_lossy(&bytes).trim().to_owned());
         }
         if self.pending.len() > 65536 {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "monitor line too long"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "monitor line too long",
+            ));
         }
         Ok(lines)
     }
@@ -108,7 +118,11 @@ impl GnomePolicy {
                     eprintln!("edgepad daemon: GNOME policy monitor stopped: {err}; retaining last observed policy");
                 }
             })?;
-        Ok(Self { suspended, stop, worker: Some(worker) })
+        Ok(Self {
+            suspended,
+            stop,
+            worker: Some(worker),
+        })
     }
 }
 
@@ -134,8 +148,7 @@ fn settings_event(line: &str) -> Option<SendEvents> {
 fn device_event(line: &str) -> bool {
     // udevadm prints one header per initialized event, plus a startup banner.
     // Re-enumeration on these events naturally handles multiple mice.
-    line.starts_with("UDEV") && line.ends_with("(input)")
-        || line.starts_with("UDEV -")
+    line.starts_with("UDEV") && line.ends_with("(input)") || line.starts_with("UDEV -")
 }
 
 fn run_monitor(
@@ -148,9 +161,21 @@ fn run_monitor(
 ) -> io::Result<()> {
     // No periodic timer: block until input, settings, shutdown, or EOF.
     let mut fds = [
-        libc::pollfd { fd: wakeup.as_raw_fd(), events: libc::POLLIN, revents: 0 },
-        libc::pollfd { fd: settings.fd(), events: libc::POLLIN, revents: 0 },
-        libc::pollfd { fd: devices.fd(), events: libc::POLLIN, revents: 0 },
+        libc::pollfd {
+            fd: wakeup.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        },
+        libc::pollfd {
+            fd: settings.fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        },
+        libc::pollfd {
+            fd: devices.fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        },
     ];
     loop {
         let result = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) };
@@ -203,9 +228,15 @@ mod tests {
             Some(SendEvents::DisabledOnExternalMouse)
         );
         assert_eq!(settings_event("other: 'disabled'"), None);
-        assert!(device_event("UDEV  [123.456] add /devices/foo/input/event12 (input)"));
-        assert!(device_event("UDEV  [123.456] remove /devices/foo/input/event12 (input)"));
-        assert!(device_event("UDEV - the event which udev sends out after rule processing"));
+        assert!(device_event(
+            "UDEV  [123.456] add /devices/foo/input/event12 (input)"
+        ));
+        assert!(device_event(
+            "UDEV  [123.456] remove /devices/foo/input/event12 (input)"
+        ));
+        assert!(device_event(
+            "UDEV - the event which udev sends out after rule processing"
+        ));
         assert!(!device_event("monitor will print the received events for:"));
     }
 }

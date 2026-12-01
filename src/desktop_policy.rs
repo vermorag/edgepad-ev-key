@@ -105,7 +105,9 @@ pub fn monitor_helpers_available() -> bool {
 }
 
 fn is_gnome(desktop: &str) -> bool {
-    desktop.split(':').any(|name| name.eq_ignore_ascii_case("GNOME"))
+    desktop
+        .split(':')
+        .any(|name| name.eq_ignore_ascii_case("GNOME"))
 }
 
 pub fn read_send_events() -> Option<SendEvents> {
@@ -142,7 +144,11 @@ pub fn read_send_events() -> Option<SendEvents> {
 
 pub fn observe_suspension(mode: SendEvents, seat: &str) -> Option<bool> {
     let mouse = if mode == SendEvents::DisabledOnExternalMouse {
-        external_mouse_present(Path::new("/sys/class/input"), Path::new("/run/udev/data"), seat)?
+        external_mouse_present(
+            Path::new("/sys/class/input"),
+            Path::new("/run/udev/data"),
+            seat,
+        )?
     } else {
         false
     };
@@ -255,9 +261,15 @@ mod tests {
             "ID_INTEGRATION=internal",
             "ID_SEAT=seat1",
         ] {
-            assert!(!is_external_mouse(&format!("{mouse}E:{property}\n"), "seat0"));
+            assert!(!is_external_mouse(
+                &format!("{mouse}E:{property}\n"),
+                "seat0"
+            ));
         }
-        assert!(!is_external_mouse("E:ID_INPUT=1\nE:ID_INPUT_KEYBOARD=1\n", "seat0"));
+        assert!(!is_external_mouse(
+            "E:ID_INPUT=1\nE:ID_INPUT_KEYBOARD=1\n",
+            "seat0"
+        ));
         assert!(is_external_mouse(
             "E:ID_INPUT=1\nE:ID_INPUT_POINTINGSTICK=1\nE:ID_SEAT=seat1\n",
             "seat1"

@@ -145,12 +145,17 @@ pub fn run_status(config: &StatusConfig) -> StatusReport {
             lines.push(size.status_line());
             lines.push(bindings_status_line(&edgepad_config));
             let policy = crate::desktop_policy::observe(edgepad_config.follow_desktop_policy);
-            let detail = format!("{} (session observation, not daemon state)", policy.detail());
-            lines.push(if policy == crate::desktop_policy::Observation::Unavailable {
-                StatusLine::warn(StatusSubject::Policy, detail)
-            } else {
-                StatusLine::ok(StatusSubject::Policy, detail)
-            });
+            let detail = format!(
+                "{} (session observation, not daemon state)",
+                policy.detail()
+            );
+            lines.push(
+                if policy == crate::desktop_policy::Observation::Unavailable {
+                    StatusLine::warn(StatusSubject::Policy, detail)
+                } else {
+                    StatusLine::ok(StatusSubject::Policy, detail)
+                },
+            );
             lines.push(zones_status_line(&edgepad_config, size));
         }
         Err(err) => {
