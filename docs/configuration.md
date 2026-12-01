@@ -20,12 +20,19 @@ In a GNOME session (identified by `XDG_CURRENT_DESKTOP`), the daemon follows
 - `disabled-on-external-mouse`: suspend edge recognition while a USB or
   Bluetooth mouse is present on the current seat.
 
-No Edgepad configuration changes are required. The monitor reads GNOME settings
-with `gsettings` every two seconds and checks sysfs and the udev database for
-external mice every 500 ms in conditional mode. Mouse classification follows
-the usual libinput USB/Bluetooth heuristic but does not reproduce all libinput
-hardware quirks. If the settings are initially unavailable, normal recognition
-remains enabled; temporary query failures retain the previous observed state.
+No Edgepad configuration changes are required. To opt out, set the top-level
+`follow_desktop_policy = false` and restart the daemon.
+
+The GNOME backend uses persistent `gsettings monitor` and `udevadm monitor`
+subscriptions, with an initial settings/device snapshot and device enumeration
+on input hotplug events. No periodic polling of settings or devices is needed.
+Mouse classification follows the usual libinput USB/Bluetooth heuristic but
+does not reproduce all hardware quirks. If initialization fails, recognition
+remains enabled; if a monitor exits, the last observed state is retained until
+the daemon is restarted. These helpers are optional outside GNOME.
+
+`edgepad status` reports the observed session policy (not the daemon's applied
+state). Full `edgepad doctor` checks the policy and helper availability.
 
 Policy transitions are applied at the same idle boundary as configuration
 reloads. Existing contacts and queued actions can finish; the virtual devices

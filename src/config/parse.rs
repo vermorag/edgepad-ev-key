@@ -37,6 +37,9 @@ impl EdgepadConfig {
         if let Some(palm_rejection) = raw.palm_rejection {
             config.palm_rejection = palm_rejection;
         }
+        if let Some(follow) = raw.follow_desktop_policy {
+            config.follow_desktop_policy = follow;
+        }
         if let Some(edge_width) = raw.edge_width {
             config.edge_width = validate_edge_width(edge_width, "edge_width")?;
         }

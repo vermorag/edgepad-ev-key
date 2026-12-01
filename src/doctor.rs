@@ -51,6 +51,23 @@ pub fn run_doctor(config: &DoctorConfig) -> DoctorReport {
         return DoctorReport { checks };
     }
 
+    if let Some(loaded) = configuration.loaded.as_ref() {
+        use crate::desktop_policy::{monitor_helpers_available, observe, Observation};
+        let policy = observe(loaded.follow_desktop_policy);
+        let available = !matches!(policy, Observation::Unavailable)
+            && (!matches!(policy, Observation::Observed { .. }) || monitor_helpers_available());
+        checks.push(DoctorCheck::new(
+            if available { CheckStatus::Ok } else { CheckStatus::Warn },
+            DoctorSection::Session,
+            "desktop policy",
+            if available {
+                policy.detail()
+            } else {
+                format!("{}; check gsettings and udevadm", policy.detail())
+            },
+        ));
+    }
+
     // Device access can still be diagnosed when the config is missing or invalid.
     let devices = devices::check(
         &configuration.device,

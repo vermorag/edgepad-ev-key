@@ -19,6 +19,7 @@ mod diagnostics;
 pub mod actions;
 pub mod config;
 pub mod device;
+pub mod desktop_policy;
 pub mod doctor;
 pub mod dump;
 pub mod media_keys;

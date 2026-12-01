@@ -25,7 +25,7 @@ use super::profile::{load_daemon_config, validate_daemon_config, DaemonConfigOve
 
 mod gnome_policy;
 mod signals;
-use gnome_policy::GnomePolicy;
+use gnome_policy::{DesktopPolicy, GnomePolicy};
 use signals::install_daemon_signal_handlers;
 
 const DAEMON_IDLE_DRAIN_TIMEOUT: Duration = Duration::from_millis(1000);
@@ -140,7 +140,7 @@ struct DaemonRuntimeHandler {
     overrides: DaemonConfigOverrides,
     active_config: EdgepadConfig,
     reload: ReloadToken,
-    gnome_policy: Option<GnomePolicy>,
+    gnome_policy: Option<Box<dyn DesktopPolicy>>,
     gestures_suspended: bool,
 }
 
@@ -197,7 +197,7 @@ impl DaemonRuntimeHandler {
         let suspended = self
             .gnome_policy
             .as_ref()
-            .is_some_and(GnomePolicy::is_suspended);
+            .is_some_and(|policy| policy.is_suspended());
         self.set_gestures_suspended(suspended)
     }
 
@@ -225,6 +225,10 @@ impl DaemonRuntimeHandler {
         }
         if candidate.palm_rejection != self.active_config.palm_rejection {
             eprintln!("edgepad daemon: reload rejected: palm_rejection changed; restart required; keeping previous configuration");
+            return None;
+        }
+        if candidate.follow_desktop_policy != self.active_config.follow_desktop_policy {
+            eprintln!("edgepad daemon: reload rejected: follow_desktop_policy changed; restart required; keeping previous configuration");
             return None;
         }
         if candidate == self.active_config {
@@ -301,7 +305,9 @@ pub(super) fn daemon(args: &DaemonArgs) -> Result<(), String> {
     let reload = ReloadToken::new();
     install_daemon_signal_handlers(stop.clone(), reload.clone())?;
     let mut runtime = DaemonRuntimeHandler::new(args, reload)?;
-    runtime.gnome_policy = GnomePolicy::start();
+    if args.config.follow_desktop_policy {
+        runtime.gnome_policy = GnomePolicy::start();
+    }
     runtime.refresh_gnome_policy();
     eprintln!("edgepad daemon: config={}", args.config_path.display());
     eprintln!("edgepad daemon: press Ctrl+C to stop; send SIGHUP to reload");
