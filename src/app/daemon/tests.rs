@@ -196,3 +196,43 @@ fn daemon_reload_rejects_device_change_as_restart_only() {
     runtime.shutdown();
     fs::remove_file(config_path).expect("test config should be removed");
 }
+
+#[test]
+fn gnome_policy_suspends_recognition_without_changing_config_and_restores_edges() {
+    let config_path = unique_test_config_path("edgepad-gnome-policy");
+    let initial = parse_test_daemon_config(
+        r#"
+            left_edge_width = 0.05
+            [[sliders]]
+            zone = "left"
+            up = ["volume-up"]
+            down = ["volume-down"]
+            [[gestures]]
+            zone = "top"
+            direction = "tap"
+            action = { log = true }
+            "#,
+    );
+    let args = DaemonArgs {
+        config: initial.clone(),
+        config_path,
+        input_root: PathBuf::from("/dev/input"),
+        overrides: DaemonConfigOverrides::default(),
+    };
+    let mut runtime = DaemonRuntimeHandler::new(&args, ReloadToken::new()).unwrap();
+    let original = runtime.recognition_config();
+    assert_eq!(original.edge_widths.left, 0.05);
+    assert_eq!(original.slider_specs.len(), 1);
+
+    assert!(runtime.set_gestures_suspended(true));
+    let suspended = runtime.recognition_config();
+    assert_eq!(suspended.edge_widths, EdgeWidths::all(0.0));
+    assert!(suspended.slider_specs.is_empty());
+    assert_eq!(suspended.engine_options, original.engine_options);
+    assert_eq!(runtime.active_config(), &initial);
+    assert!(!runtime.set_gestures_suspended(true));
+
+    assert!(runtime.set_gestures_suspended(false));
+    assert_eq!(runtime.recognition_config(), original);
+    runtime.shutdown();
+}

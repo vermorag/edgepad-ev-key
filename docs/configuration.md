@@ -10,6 +10,28 @@ For declarative configuration, see the [Home Manager setup](nix.md).
 The [example config](../examples/edgepad.toml.example) has bindings for all four
 edges using notification commands. Replace those commands with your own.
 
+## GNOME touchpad policy
+
+In a GNOME session (identified by `XDG_CURRENT_DESKTOP`), the daemon follows
+`org.gnome.desktop.peripherals.touchpad send-events` automatically:
+
+- `enabled`: normal edge recognition.
+- `disabled`: suspend edge recognition.
+- `disabled-on-external-mouse`: suspend edge recognition while a USB or
+  Bluetooth mouse is present on the current seat.
+
+No Edgepad configuration changes are required. The monitor reads GNOME settings
+with `gsettings` every two seconds and checks sysfs and the udev database for
+external mice every 500 ms in conditional mode. Mouse classification follows
+the usual libinput USB/Bluetooth heuristic but does not reproduce all libinput
+hardware quirks. If the settings are initially unavailable, normal recognition
+remains enabled; temporary query failures retain the previous observed state.
+
+Policy transitions are applied at the same idle boundary as configuration
+reloads. Existing contacts and queued actions can finish; the virtual devices
+and the configured bindings are retained. GNOME remains responsible for
+suppressing ordinary pointer input. Other desktop environments are unaffected.
+
 ## Gestures
 
 A gesture starts in an edge zone and runs its action when the finger lifts.

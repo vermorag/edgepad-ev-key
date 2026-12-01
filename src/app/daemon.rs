@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use edgepad::actions::{ActionDispatcher, ActionDispatcherStats};
 use edgepad::config::{DeviceConfig, DeviceResolveError, EdgepadConfig};
+use edgepad::core::EdgeWidths;
 use edgepad::proxy::{
     run_proxy_with_gesture_handler_and_ready, GestureHandler, ProxyError, ProxyMode,
     ProxyRecognitionConfig, ProxyRunConfig, ProxyRunLimit, ProxyRunSummary, StopToken,
@@ -22,7 +23,9 @@ use super::cli::DaemonArgs;
 use super::presentation::{edge_widths_label, print_action_summary, print_proxy_summary};
 use super::profile::{load_daemon_config, validate_daemon_config, DaemonConfigOverrides};
 
+mod gnome_policy;
 mod signals;
+use gnome_policy::GnomePolicy;
 use signals::install_daemon_signal_handlers;
 
 const DAEMON_IDLE_DRAIN_TIMEOUT: Duration = Duration::from_millis(1000);
@@ -137,6 +140,8 @@ struct DaemonRuntimeHandler {
     overrides: DaemonConfigOverrides,
     active_config: EdgepadConfig,
     reload: ReloadToken,
+    gnome_policy: Option<GnomePolicy>,
+    gestures_suspended: bool,
 }
 
 impl DaemonRuntimeHandler {
@@ -151,11 +156,49 @@ impl DaemonRuntimeHandler {
             overrides: args.overrides.clone(),
             active_config: args.config.clone(),
             reload,
+            gnome_policy: None,
+            gestures_suspended: false,
         })
     }
 
     fn active_config(&self) -> &EdgepadConfig {
         &self.active_config
+    }
+
+    fn recognition_config(&self) -> ProxyRecognitionConfig {
+        ProxyRecognitionConfig {
+            edge_widths: if self.gestures_suspended {
+                EdgeWidths::all(0.0)
+            } else {
+                self.active_config.active_edge_widths()
+            },
+            engine_options: self.active_config.engine_options(),
+            slider_specs: if self.gestures_suspended {
+                Vec::new()
+            } else {
+                self.active_config.slider_specs()
+            },
+        }
+    }
+
+    fn set_gestures_suspended(&mut self, suspended: bool) -> bool {
+        if self.gestures_suspended == suspended {
+            return false;
+        }
+        self.gestures_suspended = suspended;
+        eprintln!(
+            "edgepad daemon: GNOME touchpad policy: edge gestures {}",
+            if suspended { "suspended" } else { "resumed" }
+        );
+        true
+    }
+
+    fn refresh_gnome_policy(&mut self) -> bool {
+        let suspended = self
+            .gnome_policy
+            .as_ref()
+            .is_some_and(GnomePolicy::is_suspended);
+        self.set_gestures_suspended(suspended)
     }
 
     fn apply_pending_reload(&mut self) -> Option<ProxyRecognitionConfig> {
@@ -189,11 +232,6 @@ impl DaemonRuntimeHandler {
             return None;
         }
 
-        let recognition = ProxyRecognitionConfig {
-            edge_widths: candidate.active_edge_widths(),
-            engine_options: candidate.engine_options(),
-            slider_specs: candidate.slider_specs(),
-        };
         if let Err(err) = self
             .dispatcher
             .reconfigure(candidate.gestures.clone(), candidate.sliders.clone())
@@ -202,6 +240,7 @@ impl DaemonRuntimeHandler {
             return None;
         }
         self.active_config = candidate;
+        let recognition = self.recognition_config();
         eprintln!(
             "edgepad daemon: reload complete; edge_widths={} gesture_bindings={} sliders={}",
             edge_widths_label(recognition.edge_widths),
@@ -237,7 +276,15 @@ impl GestureHandler for DaemonRuntimeHandler {
     }
 
     fn take_recognition_config_reload(&mut self) -> Option<ProxyRecognitionConfig> {
-        self.apply_pending_reload()
+        // The proxy only calls this at an idle recognition boundary. Keep
+        // active contacts, deferred taps and slider endings intact.
+        let policy_changed = self.refresh_gnome_policy();
+        let reloaded = self.apply_pending_reload();
+        if policy_changed {
+            Some(self.recognition_config())
+        } else {
+            reloaded
+        }
     }
 }
 
@@ -254,6 +301,8 @@ pub(super) fn daemon(args: &DaemonArgs) -> Result<(), String> {
     let reload = ReloadToken::new();
     install_daemon_signal_handlers(stop.clone(), reload.clone())?;
     let mut runtime = DaemonRuntimeHandler::new(args, reload)?;
+    runtime.gnome_policy = GnomePolicy::start();
+    runtime.refresh_gnome_policy();
     eprintln!("edgepad daemon: config={}", args.config_path.display());
     eprintln!("edgepad daemon: press Ctrl+C to stop; send SIGHUP to reload");
 
@@ -264,7 +313,7 @@ pub(super) fn daemon(args: &DaemonArgs) -> Result<(), String> {
         startup_retry_timeout,
     );
     if let Ok(Some(summary)) = &mut run_result {
-        summary.edge_widths = runtime.active_config().active_edge_widths();
+        summary.edge_widths = runtime.recognition_config().edge_widths;
     }
     let action_stats = runtime.shutdown();
     if let Some(summary) = run_result? {
@@ -307,7 +356,7 @@ fn run_daemon_proxy_with_startup_retry(
             return Ok(None);
         }
 
-        let _ = runtime.apply_pending_reload();
+        let _ = runtime.take_recognition_config_reload();
         let config = runtime.active_config().clone();
 
         let run_result: Result<_, DaemonStartupError> = (|| {
@@ -316,7 +365,8 @@ fn run_daemon_proxy_with_startup_retry(
                 .dispatcher
                 .prepare_media_keyboard()
                 .map_err(DaemonStartupError::MediaKeyboard)?;
-            let edge_widths = config.active_edge_widths();
+            let recognition = runtime.recognition_config();
+            let edge_widths = recognition.edge_widths;
             if last_announced_device.as_ref() != Some(&device_path) {
                 eprintln!(
                     "edgepad daemon: device={} edge_widths={} gesture_bindings={} sliders={}",
@@ -336,8 +386,8 @@ fn run_daemon_proxy_with_startup_retry(
                         idle_drain_timeout: DAEMON_IDLE_DRAIN_TIMEOUT,
                     },
                     edge_widths,
-                    engine_options: config.engine_options(),
-                    slider_specs: config.slider_specs(),
+                    engine_options: recognition.engine_options,
+                    slider_specs: recognition.slider_specs,
                     mode: ProxyMode::UinputGrab,
                 },
                 runtime,
