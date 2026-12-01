@@ -3,6 +3,7 @@
 use std::env;
 use std::fs;
 use std::path::Path;
+use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -115,6 +116,8 @@ pub fn read_send_events() -> Option<SendEvents> {
     // startup. Missing gsettings or schemas leave the previous policy intact.
     let mut child = Command::new("gsettings")
         .args(["get", SCHEMA, KEY])
+        .process_group(0)
+        .env("LC_ALL", "C")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

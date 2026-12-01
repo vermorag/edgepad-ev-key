@@ -28,8 +28,11 @@ subscriptions, with an initial settings/device snapshot and device enumeration
 on input hotplug events. No periodic polling of settings or devices is needed.
 Mouse classification follows the usual libinput USB/Bluetooth heuristic but
 does not reproduce all hardware quirks. If initialization fails, recognition
-remains enabled; if a monitor exits, the last observed state is retained until
-the daemon is restarted. These helpers are optional outside GNOME.
+remains enabled until a valid policy is observed. Failed subscriptions are
+recreated with exponential backoff (250 ms to 30 seconds), retaining the last
+known policy until a fresh settings/device snapshot succeeds. Helper processes
+run in separate process groups and are stopped and reaped on daemon shutdown.
+These helpers are optional outside GNOME.
 
 `edgepad status` reports the observed session policy (not the daemon's applied
 state). Full `edgepad doctor` checks the policy and helper availability.

@@ -1,18 +1,24 @@
 //! Event-driven GNOME policy monitor. The input loop only reads an atomic flag.
 
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use edgepad::desktop_policy::{
     current_seat, is_gnome_session, observe_suspension, read_send_events, SendEvents, KEY, SCHEMA,
 };
+
+const RETRY_MIN: Duration = Duration::from_millis(250);
+const RETRY_MAX: Duration = Duration::from_secs(30);
+const STABLE_INTERVAL: Duration = Duration::from_secs(30);
 
 pub(super) trait DesktopPolicy {
     fn is_suspended(&self) -> bool;
@@ -35,6 +41,8 @@ impl Monitor {
     fn start(program: &str, args: &[&str]) -> io::Result<Self> {
         let mut child = Command::new(program)
             .args(args)
+            .process_group(0)
+            .env("LC_ALL", "C")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -98,25 +106,25 @@ impl GnomePolicy {
     }
 
     fn start_monitor() -> io::Result<Self> {
-        let settings = Monitor::start("gsettings", &["monitor", SCHEMA, KEY])?;
-        let devices = Monitor::start("udevadm", &["monitor", "--udev", "--subsystem-match=input"])?;
         let (stop, wakeup) = UnixStream::pair()?;
         let seat = current_seat();
-        // Start subscriptions before reading the initial state. Their startup
-        // notifications are also used to reconcile the initial snapshot.
-        let mode = read_send_events();
-        let initial = mode.and_then(|mode| observe_suspension(mode, &seat));
-        if initial.is_none() {
-            eprintln!("edgepad daemon: initial GNOME policy unavailable; keeping gestures enabled");
+        // Try to obtain a synchronous initial snapshot before the proxy starts.
+        // A failed subscription startup still leaves a supervisor that retries.
+        let suspended = Arc::new(AtomicBool::new(false));
+        let initial = Subscriptions::connect(&seat, &suspended);
+        if let Err(err) = &initial {
+            eprintln!("edgepad daemon: initial GNOME policy unavailable: {err}");
         }
-        let suspended = Arc::new(AtomicBool::new(initial.unwrap_or(false)));
         let worker_suspended = Arc::clone(&suspended);
         let worker = thread::Builder::new()
             .name("edgepad-desktop-policy".to_owned())
             .spawn(move || {
-                if let Err(err) = run_monitor(settings, devices, wakeup, mode, &seat, &worker_suspended) {
-                    eprintln!("edgepad daemon: GNOME policy monitor stopped: {err}; retaining last observed policy");
-                }
+                supervise(
+                    initial,
+                    || Subscriptions::connect(&seat, &worker_suspended),
+                    |subscriptions| subscriptions.run(&wakeup, &seat, &worker_suspended),
+                    |delay| wait_for_stop(&wakeup, delay),
+                );
             })?;
         Ok(Self {
             suspended,
@@ -134,9 +142,98 @@ impl DesktopPolicy for GnomePolicy {
 
 impl Drop for GnomePolicy {
     fn drop(&mut self) {
-        let _ = self.stop.write_all(&[1]);
+        let _ = self.stop.shutdown(std::net::Shutdown::Both);
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
+        }
+    }
+}
+
+struct Subscriptions {
+    settings: Monitor,
+    devices: Monitor,
+    mode: SendEvents,
+}
+
+impl Subscriptions {
+    fn connect(seat: &str, suspended: &AtomicBool) -> io::Result<Self> {
+        let settings = Monitor::start("gsettings", &["monitor", SCHEMA, KEY])?;
+        let devices = Monitor::start("udevadm", &["monitor", "--udev", "--subsystem-match=input"])?;
+        let mode = read_send_events().ok_or_else(|| {
+            io::Error::other("cannot read GNOME send-events")
+        })?;
+        let value = observe_suspension(mode, seat).ok_or_else(|| {
+            io::Error::other("cannot determine external mouse presence")
+        })?;
+        suspended.store(value, Ordering::Release);
+        Ok(Self { settings, devices, mode })
+    }
+
+    fn run(self, wakeup: &UnixStream, seat: &str, suspended: &AtomicBool) -> io::Result<()> {
+        run_monitor(self.settings, self.devices, wakeup, Some(self.mode), seat, suspended)
+    }
+}
+
+// A clean return from the monitor means shutdown, never a reason to reconnect.
+// Failed attempts use bounded backoff, reset after a stable subscription run.
+fn supervise<T>(
+    initial: io::Result<T>,
+    mut connect: impl FnMut() -> io::Result<T>,
+    mut run: impl FnMut(T) -> io::Result<()>,
+    mut stop: impl FnMut(Duration) -> bool,
+) {
+    let mut attempt = initial;
+    let mut delay = RETRY_MIN;
+    loop {
+        if stop(Duration::ZERO) {
+            return;
+        }
+        let started = Instant::now();
+        let failure = match attempt {
+            Ok(subscription) => match run(subscription) {
+                Ok(()) => return,
+                Err(err) => err,
+            },
+            Err(err) => err,
+        };
+        if started.elapsed() >= STABLE_INTERVAL {
+            delay = RETRY_MIN;
+        }
+        // Give a simultaneous shutdown (including systemd's cgroup-wide
+        // SIGTERM) a chance to arrive before treating EOF as a failure.
+        if stop(delay) {
+            return;
+        }
+        eprintln!(
+            "edgepad daemon: GNOME policy monitor interrupted: {failure}; reconnecting"
+        );
+        attempt = connect();
+        if attempt.is_ok() {
+            eprintln!("edgepad daemon: GNOME policy subscriptions restored");
+        }
+        delay = next_retry_delay(delay);
+    }
+}
+
+fn next_retry_delay(delay: Duration) -> Duration {
+    (delay * 2).min(RETRY_MAX)
+}
+
+fn wait_for_stop(wakeup: &UnixStream, duration: Duration) -> bool {
+    let started = Instant::now();
+    loop {
+        let mut fd = libc::pollfd {
+            fd: wakeup.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let timeout = duration.saturating_sub(started.elapsed()).as_millis() as libc::c_int;
+        let result = unsafe { libc::poll(&mut fd, 1, timeout) };
+        if result >= 0 {
+            return result > 0;
+        }
+        if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+            return true;
         }
     }
 }
@@ -154,7 +251,7 @@ fn device_event(line: &str) -> bool {
 fn run_monitor(
     mut settings: Monitor,
     mut devices: Monitor,
-    wakeup: UnixStream,
+    wakeup: &UnixStream,
     mut mode: Option<SendEvents>,
     seat: &str,
     suspended: &AtomicBool,
@@ -203,16 +300,18 @@ fn run_monitor(
                 if device_event(&line) {
                     // Reconcile settings after the initial udev subscription banner.
                     if line.starts_with("UDEV -") {
-                        mode = read_send_events().or(mode);
+                        mode = Some(read_send_events().ok_or_else(|| {
+                            io::Error::other("cannot refresh GNOME send-events")
+                        })?);
                     }
                     changed = true;
                 }
             }
         }
         if changed {
-            if let Some(value) = mode.and_then(|mode| observe_suspension(mode, seat)) {
-                suspended.store(value, Ordering::Release);
-            }
+            let value = mode.and_then(|mode| observe_suspension(mode, seat))
+                .ok_or_else(|| io::Error::other("cannot reconcile GNOME policy"))?;
+            suspended.store(value, Ordering::Release);
         }
     }
 }
@@ -238,5 +337,69 @@ mod tests {
             "UDEV - the event which udev sends out after rule processing"
         ));
         assert!(!device_event("monitor will print the received events for:"));
+    }
+    #[test]
+    fn retry_backoff_is_bounded() {
+        let mut delay = RETRY_MIN;
+        for expected in [500, 1000, 2000, 4000, 8000, 16000, 30000, 30000] {
+            delay = next_retry_delay(delay);
+            assert_eq!(delay, Duration::from_millis(expected));
+        }
+    }
+
+    #[test]
+    fn supervisor_reconnects_after_failures_and_stops_after_clean_exit() {
+        use std::cell::RefCell;
+        let calls = RefCell::new(Vec::new());
+        let waits = RefCell::new(Vec::new());
+        let mut connections = 0;
+        supervise(
+            Ok(1),
+            || {
+                connections += 1;
+                if connections == 1 {
+                    Err(io::Error::other("spawn failed"))
+                } else {
+                    Ok(2)
+                }
+            },
+            |id| {
+                calls.borrow_mut().push(id);
+                if id == 1 {
+                    Err(io::Error::other("monitor exited"))
+                } else {
+                    Ok(())
+                }
+            },
+            |delay| {
+                if !delay.is_zero() {
+                    waits.borrow_mut().push(delay);
+                }
+                false
+            },
+        );
+        assert_eq!(*calls.borrow(), [1, 2]);
+        assert_eq!(*waits.borrow(), [RETRY_MIN, next_retry_delay(RETRY_MIN)]);
+        assert_eq!(connections, 2);
+    }
+
+    #[test]
+    fn shutdown_during_backoff_prevents_reconnection() {
+        supervise::<()>(
+            Err(io::Error::other("missing helper")),
+            || panic!("must not reconnect after shutdown"),
+            |_| panic!("must not run a failed subscription"),
+            |delay| !delay.is_zero(),
+        );
+    }
+
+    #[test]
+    fn shutdown_before_running_subscription_prevents_work() {
+        supervise(
+            Ok(()),
+            || panic!("must not reconnect after shutdown"),
+            |_| panic!("must not run after shutdown"),
+            |_| true,
+        );
     }
 }

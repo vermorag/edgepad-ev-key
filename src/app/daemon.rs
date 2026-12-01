@@ -261,7 +261,9 @@ impl DaemonRuntimeHandler {
         Ok(candidate)
     }
 
-    fn shutdown(self) -> ActionDispatcherStats {
+    fn shutdown(mut self) -> ActionDispatcherStats {
+        // Stop policy helpers before draining the action worker.
+        drop(self.gnome_policy.take());
         self.dispatcher.shutdown()
     }
 }
